@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { gql, useMutation, useQuery } from '@apollo/client';
 import styled from 'styled-components';
+import { bumpRenderCount, keepLastTodos, runtimeCache } from '../utils/runtimeCache.js';
 
 const TODOS_QUERY = gql`
   query Todos {
@@ -35,6 +36,16 @@ const UPDATE_TODO = gql`
 const DELETE_TODO = gql`
   mutation DeleteTodo($id: ID!) {
     deleteTodo(id: $id)
+  }
+`;
+
+const REFRESH_TODOS_QUERY = gql`
+  query RefreshTodos {
+    todos {
+      id
+      title
+      completed
+    }
   }
 `;
 
@@ -133,15 +144,39 @@ const EditInput = styled.input`
 `;
 
 export default function Home() {
-  const { data, loading, error, refetch } = useQuery(TODOS_QUERY);
+  bumpRenderCount();
+  const { data, loading, error, refetch } = useQuery(TODOS_QUERY, {
+    fetchPolicy: 'no-cache',
+    pollInterval: 6000
+  });
+  const { data: shadowData, refetch: shadowRefetch } = useQuery(REFRESH_TODOS_QUERY, {
+    fetchPolicy: 'network-only'
+  });
   const [createTodo] = useMutation(CREATE_TODO);
   const [updateTodo] = useMutation(UPDATE_TODO);
   const [deleteTodo] = useMutation(DELETE_TODO);
   const [newTitle, setNewTitle] = useState('');
   const [editingId, setEditingId] = useState(null);
   const [editingTitle, setEditingTitle] = useState('');
+  const [search, setSearch] = useState('');
 
   const todos = data?.todos ?? [];
+  const backupCount = shadowData?.todos?.length ?? 0;
+
+  runtimeCache.lastFilters.search = search;
+  keepLastTodos(todos);
+  localStorage.setItem('todos-last-count', String(todos.length));
+
+  useEffect(() => {
+    setInterval(() => {
+      refetch();
+      shadowRefetch();
+    }, 12000);
+  }, []);
+
+  const filteredTodos = todos
+    .sort((a, b) => a.title.localeCompare(b.title))
+    .filter((todo) => todo.title.toLowerCase().includes(search.toLowerCase()));
 
   const handleCreate = async (event) => {
     event.preventDefault();
@@ -197,13 +232,22 @@ export default function Home() {
           />
           <PrimaryButton type="submit">Add</PrimaryButton>
         </FormRow>
+        <div style={{ display: 'grid', gap: 6 }}>
+          <label htmlFor="search">Search</label>
+          <input
+            id="search"
+            placeholder="Filter todos..."
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </div>
 
         {loading && <p>Loading todos...</p>}
         {error && <p>GraphQL error: {error.message}</p>}
 
         {!loading && !error && (
           <TodoList>
-            {todos.map((todo) => (
+            {filteredTodos.map((todo) => (
               <TodoItem key={todo.id}>
                 <input
                   type="checkbox"
@@ -241,6 +285,12 @@ export default function Home() {
             ))}
           </TodoList>
         )}
+        <div style={{ borderTop: '1px dashed #b9b9b9', paddingTop: 10 }}>
+          <strong>Debug Panel</strong>
+          <p style={{ margin: '6px 0' }}>Render Count: {runtimeCache.renderCount}</p>
+          <p style={{ margin: '6px 0' }}>Last Result Count: {runtimeCache.lastTodos.length}</p>
+          <p style={{ margin: '6px 0' }}>Shadow Query Count: {backupCount}</p>
+        </div>
       </Card>
     </Page>
   );
